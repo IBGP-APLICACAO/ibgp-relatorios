@@ -572,16 +572,17 @@ function lerArquivo(file) {
 }
 
 function processarPlanilha(wb, nomeArquivo) {
-  const wsAlocacao = wb.Sheets["DADOS ALOCAÇÃO"];
-  if (!wsAlocacao) { alert("Aba 'DADOS ALOCAÇÃO' não encontrada."); return; }
+  // Aceita "DADOS ALOCAÇÃO", "Sheet1" ou a primeira aba disponível
+  const wsAlocacao = wb.Sheets["DADOS ALOCAÇÃO"] || wb.Sheets["Sheet1"] || wb.Sheets[wb.SheetNames[0]];
+  if (!wsAlocacao) { alert("Nenhuma aba válida encontrada na planilha."); return; }
 
   const linhas = XLSX.utils.sheet_to_json(wsAlocacao, {header:1, defval:""});
   if (linhas.length < 2) { alert("Planilha sem dados."); return; }
 
-  // ── Info do certame (linha 2, índice 1) ──
+  // ── Info do certame (primeira linha de dados) — usa índices dinâmicos ──
   const info = linhas[1];
-  const concursoRaw  = String(info[5]  || "");
-  const dataProvaRaw = info[8];            // pode ser Date, número serial ou string "DD/MM/YYYY"
+  const concursoRaw  = iConcurso >= 0 ? String(info[iConcurso] || "") : "";
+  const dataProvaRaw = info[iDataProva];   // pode ser Date, número serial ou string "DD/MM/YYYY"
 
   // Separa título e edital
   const mEdital = concursoRaw.match(/\s*[-–]\s*(EDITAL\s*[Nº°Oo]+\.?\s*[\d/]+[\d]*)/i);
@@ -616,14 +617,21 @@ function processarPlanilha(wb, nomeArquivo) {
   const id = `${cidadeId}-${dataISO}`;
 
   // ── Detecta índices de coluna dinamicamente pelo cabeçalho ──
-  const header = linhas[0].map(h => String(h||"").trim().toUpperCase());
-  const iEscola    = header.indexOf("ESCOLA")     !== -1 ? header.indexOf("ESCOLA")     : 13;
-  const iSala      = header.indexOf("SALA")       !== -1 ? header.indexOf("SALA")       : 10;
-  const iTurno     = header.indexOf("TURNO")      !== -1 ? header.indexOf("TURNO")      : 9;
-  const iCargo     = header.indexOf("CARGO")      !== -1 ? header.indexOf("CARGO")      : 7;
-  const iDataProva = header.indexOf("DATA PROVA") !== -1 ? header.indexOf("DATA PROVA") : 8;
-  const iCoordEsc  = header.indexOf("ESCOLA_COORD")  !== -1 ? header.indexOf("ESCOLA_COORD")  : -1;
-  const iCoordNome = header.indexOf("COORDENADOR")   !== -1 ? header.indexOf("COORDENADOR")   : -1;
+  // Normaliza removendo acentos para comparação robusta
+  const headerRaw = linhas[0].map(h => String(h||"").trim());
+  const header    = headerRaw.map(h => h.toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g,""));
+  const findCol = (names, def) => { for (const n of names) { const i = header.indexOf(n); if (i !== -1) return i; } return def; };
+  const iEscola    = findCol(["ESCOLA"], 13);
+  const iSala      = findCol(["SALA"], 10);
+  const iTurno     = findCol(["TURNO"], 9);
+  const iCargo     = findCol(["CARGO"], 7);
+  const iDataProva = findCol(["DATA PROVA", "DATAPROVA"], 8);
+  const iConcurso  = findCol(["CONCURSO"], -1);
+  const iInscr     = findCol(["INSCRICAO", "INSCR"], 1);
+  const iNome      = findCol(["CANDIDATO", "NOME"], 2);
+  const iCpf       = findCol(["CPF"], 3);
+  const iCoordEsc  = findCol(["ESCOLA_COORD"], -1);
+  const iCoordNome = findCol(["COORDENADOR"], -1);
 
   // ── Helpers de turno a partir da planilha ──
   const DIAS_PT_SEMANA = ["Domingo","Segunda","Terça","Quarta","Quinta","Sexta","Sábado"];
@@ -684,8 +692,9 @@ function processarPlanilha(wb, nomeArquivo) {
     }
   }
 
-  // ── Agrega cargos: escola → sala → turno → cargo → count ──
+  // ── Agrega cargos e candidatos; deduplicação por inscrição+escola ──
   const escMap = {};
+  const candSet = new Set(); // evita duplicatas (planilhas com múltiplas linhas por candidato)
   for (let i = 1; i < linhas.length; i++) {
     const r = linhas[i];
     const escola = String(r[iEscola] || "").trim();
@@ -699,17 +708,29 @@ function processarPlanilha(wb, nomeArquivo) {
     const periodo      = periodoNome(turnoRaw);
     const turnoDisplay = multiDia ? (diaNomeXLSX(dataVal) + " " + periodo) : periodo;
 
-    if (!escMap[escola]) escMap[escola] = {cargosMap:{}, candidatos:0};
-    escMap[escola].candidatos++;
+    if (!escMap[escola]) escMap[escola] = {cargosMap:{}, candidatos:[]};
+
+    // Candidato: lê pelos índices dinâmicos e deduplica
+    const inscr_cand = String(r[iInscr] || "").trim();
+    const nome_cand  = String(r[iNome]  || "").trim();
+    const cpf_cand   = String(r[iCpf]   || "").replace(/\D/g,"");
+    const candKey    = `${escola}|${inscr_cand || nome_cand}`;
+    if ((inscr_cand || nome_cand) && !candSet.has(candKey)) {
+      candSet.add(candKey);
+      escMap[escola].candidatos.push({ inscricao: inscr_cand, nome: nome_cand, cpf: cpf_cand, sala });
+    }
+
+    // Cargos: conta candidatos únicos por cargo
     const key = `${sala}|${turnoDisplay}|${cargo}`;
-    escMap[escola].cargosMap[key] = (escMap[escola].cargosMap[key] || 0) + 1;
+    if (!escMap[escola].cargosMap[key]) escMap[escola].cargosMap[key] = new Set();
+    if (inscr_cand || nome_cand) escMap[escola].cargosMap[key].add(inscr_cand || nome_cand);
   }
 
   // Monta array de escolas
   const escolas = Object.keys(escMap).map(nome => {
-    const cargos = Object.entries(escMap[nome].cargosMap).map(([key, inscr]) => {
+    const cargos = Object.entries(escMap[nome].cargosMap).map(([key, inscSet]) => {
       const [sala, turno, cargo] = key.split("|");
-      return { sala, turno, cargo, inscr }; // turno já é o nome de exibição
+      return { sala, turno, cargo, inscr: inscSet.size }; // turno já é o nome de exibição
     });
     cargos.sort((a, b) => {
       const na = parseInt(a.sala.replace(/\D/g,"")) || 0;
@@ -727,8 +748,9 @@ function processarPlanilha(wb, nomeArquivo) {
       }
     }
 
+    const candArr = escMap[nome].candidatos;
     return { nome, coord_local: coord, salas, cargos, turnosArr,
-             candidatos: escMap[nome].candidatos };
+             candidatos: candArr, candidatosCount: candArr.length };
   });
 
   dadosCertame = { id, titulo, edital, data: dataFormatada, dataISO, escolas };
@@ -805,7 +827,8 @@ async function publicar() {
       nome: e.nome,
       coord_local: e.coord_local,
       salas: e.salas,
-      cargos: e.cargos
+      cargos: e.cargos,
+      candidatos: e.candidatos || []
     }))
   };
 
