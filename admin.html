@@ -579,6 +579,23 @@ function processarPlanilha(wb, nomeArquivo) {
   const linhas = XLSX.utils.sheet_to_json(wsAlocacao, {header:1, defval:""});
   if (linhas.length < 2) { alert("Planilha sem dados."); return; }
 
+  // ── Detecta índices de coluna dinamicamente pelo cabeçalho ──
+  // Normaliza removendo acentos para comparação robusta
+  const headerRaw = linhas[0].map(h => String(h||"").trim());
+  const header    = headerRaw.map(h => h.toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g,""));
+  const findCol = (names, def) => { for (const n of names) { const i = header.indexOf(n); if (i !== -1) return i; } return def; };
+  const iEscola    = findCol(["ESCOLA"], 13);
+  const iSala      = findCol(["SALA"], 10);
+  const iTurno     = findCol(["TURNO"], 9);
+  const iCargo     = findCol(["CARGO"], 7);
+  const iDataProva = findCol(["DATA PROVA", "DATAPROVA"], 8);
+  const iConcurso  = findCol(["CONCURSO"], -1);
+  const iInscr     = findCol(["INSCRICAO", "INSCR"], 1);
+  const iNome      = findCol(["CANDIDATO", "NOME"], 2);
+  const iCpf       = findCol(["CPF"], 3);
+  const iCoordEsc  = findCol(["ESCOLA_COORD"], -1);
+  const iCoordNome = findCol(["COORDENADOR"], -1);
+
   // ── Info do certame (primeira linha de dados) — usa índices dinâmicos ──
   const info = linhas[1];
   const concursoRaw  = iConcurso >= 0 ? String(info[iConcurso] || "") : "";
@@ -615,23 +632,6 @@ function processarPlanilha(wb, nomeArquivo) {
     ? mCidade[1].trim().toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/\s+/g,"-").replace(/[^a-z0-9-]/g,"")
     : slugify(titulo.split(" ").slice(-3).join(" "));
   const id = `${cidadeId}-${dataISO}`;
-
-  // ── Detecta índices de coluna dinamicamente pelo cabeçalho ──
-  // Normaliza removendo acentos para comparação robusta
-  const headerRaw = linhas[0].map(h => String(h||"").trim());
-  const header    = headerRaw.map(h => h.toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g,""));
-  const findCol = (names, def) => { for (const n of names) { const i = header.indexOf(n); if (i !== -1) return i; } return def; };
-  const iEscola    = findCol(["ESCOLA"], 13);
-  const iSala      = findCol(["SALA"], 10);
-  const iTurno     = findCol(["TURNO"], 9);
-  const iCargo     = findCol(["CARGO"], 7);
-  const iDataProva = findCol(["DATA PROVA", "DATAPROVA"], 8);
-  const iConcurso  = findCol(["CONCURSO"], -1);
-  const iInscr     = findCol(["INSCRICAO", "INSCR"], 1);
-  const iNome      = findCol(["CANDIDATO", "NOME"], 2);
-  const iCpf       = findCol(["CPF"], 3);
-  const iCoordEsc  = findCol(["ESCOLA_COORD"], -1);
-  const iCoordNome = findCol(["COORDENADOR"], -1);
 
   // ── Helpers de turno a partir da planilha ──
   const DIAS_PT_SEMANA = ["Domingo","Segunda","Terça","Quarta","Quinta","Sexta","Sábado"];
@@ -785,7 +785,7 @@ function renderRevisao(nomeArquivo) {
       </td>
       <td style="text-align:center">${e.salas}</td>
       <td style="text-align:center">${turno}</td>
-      <td style="text-align:center">${e.candidatos}</td>
+      <td style="text-align:center">${e.candidatosCount}</td>
     `;
     tbody.appendChild(tr);
   });
@@ -1000,7 +1000,7 @@ async function carregarIndividuais() {
   try {
     const rScript = await fetch("dados/" + certameId + ".json?_=" + Date.now());
     const certameDadosRapido = rScript.ok ? await rScript.json() : {};
-    const scriptUrl = certameDadosRapido.script_url || (document.getElementById("fScriptUrl")?.value || "").trim() || APPS_URL;
+    const scriptUrl = certameDadosRapido.script_url || (document.getElementById("fScriptUrl")?.value || "").trim();
     const resp = await fetch(scriptUrl + "?action=relatorio");
     if (!resp.ok) throw new Error("HTTP " + resp.status);
     const dados = await resp.json();
